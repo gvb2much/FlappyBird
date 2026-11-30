@@ -1,7 +1,9 @@
-
 from drafter import *
 from dataclasses import dataclass, field
 import random
+
+BIRD_OPTIONS = ["🐤", "🦋", "🐝", "🚀"]
+PIPE_OPTIONS = ["🟩", "🟥", "🟦", "🟨", "🟪", "🟧", "🟫", "⬛"]
 
 
 # SECOND DATACLASS
@@ -16,7 +18,7 @@ class Pipe:
 @dataclass
 class State:
     score: int = 0
-    bird_height: int = 8
+    bird_height: int = 6
     bird_velocity: int = 0
     pipes: list[Pipe] = field(default_factory=list)
     game_over: bool = False
@@ -25,18 +27,20 @@ class State:
     show_stats: bool = True
     high_score: int = 0
     high_score_name: str = "Nobody"
+    bird_icon: str = "🐤"
+    pipe_color: str = "🟩"
 
 
 # RESET GAME
 def reset_game(state: State):
     state.score = 0
-    state.bird_height = 8
+    state.bird_height = 6
     state.bird_velocity = 0
     state.game_over = False
 
     state.pipes = [
-        Pipe(6, random.randint(4, 11), False),
-        Pipe(12, random.randint(4, 11), False)
+        Pipe(7, random.randint(3, 8), False),
+        Pipe(13, random.randint(3, 8), False)
     ]
 
 
@@ -68,6 +72,14 @@ def index(state: State) -> Page:
         CheckBox("show_stats", state.show_stats),
         LineBreak(),
 
+        Header("Customize Your Game"),
+        "Choose your character:",
+        SelectBox("bird_icon", BIRD_OPTIONS, state.bird_icon),
+        LineBreak(),
+        "Choose your pipe color:",
+        SelectBox("pipe_color", PIPE_OPTIONS, state.pipe_color),
+        LineBreak(),
+
         Button("▶️ START GAME", "start_game"),
         Button("📖 Instructions", "instructions"),
         Button("🏆 High Scores", "high_scores")
@@ -85,13 +97,13 @@ def instructions(state: State) -> Page:
         "🐦 Keep your bird flying!",
         LineBreak(),
 
-        "⬆️ Press FLAP to jump upward.",
+        "⬆️ Press FLAP to move up one row.",
         LineBreak(),
 
-        "⏳ Press WAIT to move forward.",
+        "⏳ Press WAIT to move down one row.",
         LineBreak(),
 
-        "🟩 Avoid hitting the green pipes.",
+        state.pipe_color + " Avoid hitting the colored pipes.",
         LineBreak(),
 
         "🏆 Earn points by passing pipes.",
@@ -110,7 +122,9 @@ def instructions(state: State) -> Page:
 def start_game(state: State,
                name: str = "",
                difficulty: str = "",
-               show_stats: bool = True) -> Page:
+               show_stats: bool = True,
+               bird_icon: str = "",
+               pipe_color: str = "") -> Page:
 
     if name.strip() != "":
         state.player_name = name.strip()
@@ -119,6 +133,11 @@ def start_game(state: State,
         state.difficulty = difficulty
 
     state.show_stats = show_stats
+
+    if bird_icon in BIRD_OPTIONS:
+        state.bird_icon = bird_icon
+    if pipe_color in PIPE_OPTIONS:
+        state.pipe_color = pipe_color
 
     reset_game(state)
     return game_screen(state)
@@ -131,47 +150,40 @@ def game_screen(state: State) -> Page:
     if state.game_over:
         return game_over(state)
 
+    # Each row needs an explicit LineBreak: Div does not stack Text elements.
+    # White cells are open sky, selected colored cells are pipes.
+    # The bird occupies column 1; pipes move from right to left.
     game_visual = []
+    width = 10
+    bird_x = 1
 
-    # DRAW GAME FROM TOP TO BOTTOM
-    for height in range(15, -1, -1):
-
-        row = ""
-
-        # DRAW BIRD
-        if height == state.bird_height:
-            row += "🐦"
-        else:
-            row += "  "
-
-        # DRAW MULTIPLE PIPES
-        previous_x = 0
+    for height in range(11, -1, -1):
+        cells = ["⬜"] * width
 
         for pipe in state.pipes:
+            if 0 <= pipe.x < width and abs(height - pipe.gap_y) > 2:
+                cells[pipe.x] = state.pipe_color
 
-            spaces = max(0, pipe.x - previous_x)
-            row += "   " * spaces
+        if height == state.bird_height:
+            cells[bird_x] = state.bird_icon
 
-            if abs(height - pipe.gap_y) > 2:
-                row += "🟩"
-            else:
-                row += "  "
+        game_visual.append(Text("".join(cells)))
+        game_visual.append(LineBreak())
 
-            previous_x = pipe.x
-
-        game_visual.append(Text(row))
+    # Ground is decorative; the actual bottom collision is below row 0.
+    game_visual.append(Text("🟫" * width))
 
     # FIND NEXT PIPE
     next_pipe = None
 
     for pipe in state.pipes:
-        if pipe.x > 0:
+        if pipe.x >= 1:
             if next_pipe is None or pipe.x < next_pipe.x:
                 next_pipe = pipe
 
     # GET PIPE INFORMATION
     if next_pipe is not None:
-        pipe_distance = next_pipe.x
+        pipe_distance = next_pipe.x - bird_x
         pipe_hole_height = next_pipe.gap_y
     else:
         pipe_distance = 0
@@ -203,6 +215,7 @@ def game_screen(state: State) -> Page:
         ])
 
     content.extend([
+        Header(state.bird_icon + " YOU  •  " + state.pipe_color + " PIPES"),
         Div(game_visual),
         LineBreak(),
 
@@ -224,8 +237,8 @@ def flap(state: State) -> Page:
         state.bird_velocity = 2
         state.bird_height += state.bird_velocity
 
-        if state.bird_height > 15:
-            state.bird_height = 15
+        if state.bird_height > 11:
+            state.bird_height = 11
 
         return advance(state)
 
@@ -253,48 +266,30 @@ def advance(state: State) -> Page:
         state.game_over = True
         return game_over(state)
 
-    # DIFFICULTY CONTROLS PIPE SPEED
-    speed = 1
-
-    if state.difficulty == "Hard":
-        speed = 2
-
-    # MOVE ALL PIPES
+    # Move every pipe exactly ONE column per button press.
+    # This prevents pipes from skipping across the bird.
     for pipe in state.pipes:
-        pipe.x -= speed
+        pipe.x -= 1
 
-        # CHECK COLLISION
-        if pipe.x <= 0 and not pipe.passed:
-
-            if abs(state.bird_height - pipe.gap_y) <= 2:
-                state.score += 1
-                pipe.passed = True
-
-            else:
+        # The bird is drawn at column 1, so collision happens
+        # only when the pipe actually reaches column 1.
+        if pipe.x == 1:
+            if abs(state.bird_height - pipe.gap_y) > 2:
                 state.game_over = True
                 return game_over(state)
 
-    # REMOVE PIPES THAT HAVE PASSED
-    state.pipes = [
-        pipe for pipe in state.pipes
-        if pipe.x > 0
-    ]
+        # Award a point only AFTER the pipe moves past the bird.
+        if pipe.x < 1 and not pipe.passed:
+            pipe.passed = True
+            state.score += 1
 
-    # ADD NEW PIPES
+    # Remove pipes after they leave the left side of the screen.
+    state.pipes = [pipe for pipe in state.pipes if pipe.x >= 0]
+
+    # Maintain a steady six-column gap between new pipes.
     while len(state.pipes) < 2:
-
-        if len(state.pipes) > 0:
-            next_x = state.pipes[-1].x + 6
-        else:
-            next_x = 6
-
-        state.pipes.append(
-            Pipe(
-                next_x,
-                random.randint(4, 11),
-                False
-            )
-        )
+        next_x = max(10, state.pipes[-1].x + 6) if state.pipes else 10
+        state.pipes.append(Pipe(next_x, random.randint(3, 8), False))
 
     return game_screen(state)
 
@@ -358,3 +353,4 @@ def restart(state: State) -> Page:
 
 # START WEBSITE
 start_server(State(), site_title="Flappy Bird")
+
